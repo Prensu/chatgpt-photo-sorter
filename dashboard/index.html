@@ -26,6 +26,8 @@
     <span class="mx-sub" id="source"></span>
     <span class="spacer"></span>
     <button class="mx-btn small" id="btnFolders"><i data-icon="pencil"></i>Edit folders</button>
+    <button class="mx-btn small" id="btnConvert" hidden>Convert to Move mode</button>
+    <button class="mx-btn small" id="btnUndo" hidden>Undo sort</button>
     <button class="mx-btn small" id="btnOpen" hidden><i data-icon="folder"></i>Open sorted folder</button>
   </div>
 
@@ -34,7 +36,7 @@
     <div class="mx-kpi"><h3>Photos sorted</h3><b id="k-photos">0</b><small>&nbsp;</small></div>
     <div class="mx-kpi"><h3>Videos sorted</h3><b id="k-videos">0</b><small>&nbsp;</small></div>
     <div class="mx-kpi"><h3>Categories</h3><b><span id="k-folders">0</span><span class="of">/<span id="k-ftotal">0</span></span></b><small>&nbsp;</small></div>
-    <div class="mx-kpi"><h3>Duplicates</h3><b id="k-dupes">0</b><small>copied for review</small></div>
+    <div class="mx-kpi"><h3>Duplicates</h3><b id="k-dupes">0</b><small id="dupeNote">copied for review</small></div>
     <div class="mx-kpi"><h3>Duplicate size</h3><b id="k-saved">0 MB</b><small>in review</small></div>
     <div class="progress"><i id="bar"></i></div>
   </section>

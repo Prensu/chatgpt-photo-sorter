@@ -1,5 +1,6 @@
 """Local dashboard and the four-stage ChatGPT sorting pipeline."""
 
+import csv
 import io
 import json
 import mimetypes
@@ -32,6 +33,7 @@ from common import (
     validate_categories,
 )
 from label_chatgpt import check_login, identity
+from move_files import JOURNAL, create_journal, execute, undo, trash, read_journal, entry_path
 
 PORT = int(os.environ.get("PORT", "8765"))
 DASH = os.path.join(ROOT, "dashboard")
@@ -53,10 +55,70 @@ job = {
 }
 
 
+def move_info():
+    src = load(Path(DATA, 'source.json'), {})
+    dest = src.get('sorted')
+    moved = src.get('sort_mode') == 'move'
+    return src, dest, moved
+
+
+def record_path(rec):
+    _, dest, moved = move_info()
+    if moved and dest:
+        return str(entry_path(dest, rec['id']))
+    return rec['path']
+
+
+def convert_export():
+    src, dest, moved = move_info()
+    if moved or not dest or src.get('limit'):
+        raise ValueError('A completed, full Copy-mode export is required.')
+    if not Path(DATA, 'labels.json').exists():
+        raise ValueError('No completed export found.')
+    records = load(Path(DATA, 'inventory.json'), [])
+    by_path = {r['path']: r for r in records}
+    entries = []
+    with (Path(dest) / 'sorted.csv').open(newline='', encoding='utf-8') as f:
+        for row in csv.DictReader(f):
+            r = by_path.pop(row['original_path'], None)
+            if r is None:
+                raise ValueError('Export manifest does not match current inventory.')
+            entries.append({'id': r['id'], 'source': r['path'], 'target': str(Path(dest) / row['file']), 'sha256': r['sha256']})
+    if by_path:
+        raise ValueError('Export manifest is incomplete.')
+    create_journal(src['source'], dest, entries, convert=True)
+    save(Path(DATA, 'source.json'), {**src, 'sort_mode': 'move', 'move_complete': False})
+    execute(dest)
+    save(Path(DATA, 'source.json'), {**src, 'sort_mode': 'move', 'move_complete': True})
+
+
+def undo_current():
+    src, dest, moved = move_info()
+    if not moved or not dest:
+        raise ValueError('No current move journal.')
+    result = undo(dest)
+    if not result['conflicts']:
+        save(Path(DATA, 'source.json'), {**src, 'sorted': None, 'sort_mode': 'copy', 'move_complete': False})
+    return result
+
+
 def state():
     inv = load(Path(DATA, "inventory.json"), [])
     src = load(Path(DATA, "source.json"), {})
+    _, dest, moved = move_info()
+    journal = bool(moved and dest and (Path(dest) / JOURNAL).is_file())
+    available = None
+    if journal and not job['running'] and src.get('move_complete'):
+        try:
+            _, entries = read_journal(dest)
+            available = [e['id'] for e in entries if Path(e['target']).is_file() and not Path(e['source']).exists()]
+        except (OSError, ValueError):
+            pass
     return {
+        'sort_mode': 'move' if moved else 'copy',
+        'undo_available': journal,
+        'can_convert': bool(dest and not moved and not src.get('limit') and Path(DATA, 'labels.json').exists()),
+        'available_ids': available,
         "app": "chatgpt-photo-sorter",
         "categories": categories(),
         "source": src.get("source"),
@@ -64,7 +126,7 @@ def state():
         "sorted": src.get("sorted"),
         "files": len(inv),
         "bytes": sum(r["bytes"] for r in inv),
-        "steps": {"apply": bool(src.get("sorted")) and Path(DATA, "labels.json").exists()},
+        "steps": {"apply": bool(src.get("sorted")) and Path(DATA, "labels.json").exists() and (not moved or src.get("move_complete"))},
         "codex_cli": bool(shutil.which("codex")),
         "video_ready": bool(shutil.which("ffmpeg") and shutil.which("ffprobe")),
         "picker": sys.platform == "darwin"
@@ -82,12 +144,20 @@ def sort_all(args):
     limit = int(args.get("limit") or 0)
     if limit < 0:
         raise ValueError("Invalid sample size.")
+    sort_mode = args.get('sort_mode', 'copy')
+    if sort_mode not in ('copy', 'move'):
+        raise ValueError('Unknown sorting mode.')
+    prior, prior_dest, moved = move_info()
+    if moved and not prior.get('move_complete'):
+        raise ValueError('Undo the interrupted move before starting another sort.')
+    if sort_mode == 'move' and (limit or args.get('move_consent') is not True):
+        raise ValueError('Move mode requires a full sort and explicit confirmation.')
     check_login()
     phases = {
         "scan": ["scan.py", source, "--limit", str(limit)],
         "dupes": ["dupes.py"],
         "label": ["label_chatgpt.py"],
-        "apply": ["apply.py", dest],
+        "apply": ["apply.py", dest, sort_mode],
     }
     now = time.time()
     job.update(
@@ -210,6 +280,8 @@ def find_record(i):
 
 
 def set_override(i, key):
+    if move_info()[2]:
+        raise ValueError("Use your file manager to reorganize moved files.")
     rec = find_record(i)
     if not rec or not any(c["key"] == key and c["kind"] == rec["kind"] for c in categories()):
         raise ValueError("Choose a matching folder for this file.")
@@ -230,7 +302,7 @@ def open_result(body):
         rec = find_record(body["id"])
         if not rec:
             raise ValueError("File not found.")
-        return open_path(rec["path"], reveal=True)
+        return open_path(record_path(rec), reveal=True)
     dest = load(Path(DATA, "source.json"), {}).get("sorted")
     if not dest or not os.path.isdir(dest):
         raise ValueError("No export found.")
@@ -294,9 +366,14 @@ class H(SimpleHTTPRequestHandler):
 
     def send_original(self, i):
         rec = find_record(i)
-        if not rec or not os.path.isfile(rec["path"]) or os.path.islink(rec["path"]):
+        if not rec:
             return self.send_error(404)
-        path = rec["path"]
+        try:
+            path = record_path(rec)
+        except (OSError, ValueError):
+            return self.send_error(404)
+        if not os.path.isfile(path) or os.path.islink(path):
+            return self.send_error(404)
         if rec["ext"] in (".heic", ".heif", ".tif", ".tiff", ".bmp"):  # browsers can't show these: convert
             from PIL import Image, ImageOps
 
@@ -369,6 +446,19 @@ class H(SimpleHTTPRequestHandler):
                     return self.send_json({"error": "Wait for sorting to finish."}, 409)
                 if path == "/api/sort":
                     sort_all(body)
+                elif path == '/api/convert-export':
+                    if body.get('confirm') is not True:
+                        raise ValueError('Confirm conversion first.')
+                    convert_export()
+                elif path == '/api/undo-sort':
+                    if body.get('confirm') is not True:
+                        raise ValueError('Confirm undo first.')
+                    return self.send_json(undo_current())
+                elif path == '/api/trash':
+                    src, dest, moved = move_info()
+                    if not moved or not src.get('move_complete') or body.get('confirm') is not True:
+                        raise ValueError('Trash requires a completed Move-mode export and confirmation.')
+                    trash(dest, body['id'])
                 elif path == "/api/peek":
                     return self.send_json(peek(body.get("source", "")))
                 elif path == "/api/categories":
@@ -377,7 +467,7 @@ class H(SimpleHTTPRequestHandler):
                     set_override(body["id"], body["key"])
                 else:
                     return self.send_json({"error": "Unknown request"}, 404)
-        except (RuntimeError, OSError, TypeError, ValueError, KeyError, AttributeError) as error:
+        except (RuntimeError, OSError, TypeError, ValueError, KeyError, AttributeError, subprocess.CalledProcessError) as error:
             return self.send_json({"error": str(error)}, 400)
         return self.send_json(state())
 

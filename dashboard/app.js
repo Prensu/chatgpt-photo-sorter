@@ -62,7 +62,7 @@ $("theme").onclick = () => setTheme(document.documentElement.dataset.theme === "
 let S = {};                                 // server state
 let mode = "loading";                       // setup | running | done
 let cats = [], catBy = {}, items = [], byId = {}, dupeIds = new Set(), labels = {};
-const pick = { source: null, dest: null, peek: null, advanced: false, sample: false, typing: null };
+const pick = { source: null, dest: null, peek: null, advanced: false, sample: false, typing: null, move: false };
 let tiles = [], run = "idle", order = [], released = 0, landed = 0, t0 = 0;
 const queue = [], flown = new Set();
 const stats = { photos: 0, videos: 0, dupes: 0, saved: 0 };
@@ -86,7 +86,7 @@ async function loadLibrary(withLabels) {
   const [inv, lab, dupes, src] = await Promise.all(["inventory.json", "labels.json", "dupes.json", "source.json"].map(getJSON));
   dupeIds = new Set((dupes || []).flatMap(g => g.dupes));
   labels = withLabels && lab ? lab : {};
-  items = (inv || []).map(r => ({ ...r, cat: labels[r.id], dupe: dupeIds.has(r.id),
+  items = (inv || []).filter(r => !withLabels || !Array.isArray(S.available_ids) || S.available_ids.includes(r.id)).map(r => ({ ...r, cat: labels[r.id], dupe: dupeIds.has(r.id),
     mini: `${BASE}mini/${r.id}.jpg`, src: `${BASE}thumbs/${r.id}.jpg` }));
   byId = Object.fromEntries(items.map(it => [it.id, it]));
   return { inv, lab, src };
@@ -113,6 +113,9 @@ function setHeader() {
   $("total").textContent = fmt(items.length);
   $("btnOpen").hidden = !(mode === "done" && S.sorted);
   $("btnNew").hidden = mode !== "done";
+  $("btnConvert").hidden = DEMO || mode !== "done" || !S.can_convert;
+  $("btnUndo").hidden = DEMO || !S.undo_available || Boolean(S.job?.running);
+  $("dupeNote").textContent = S.sort_mode === "move" ? "moved for review" : "copied for review";
   if (DEMO) $("btnNew").lastChild.textContent = "Exit demo";
   $("k-checked-s").textContent = items.length && mode !== "setup" ? size(items.reduce((s, r) => s + r.bytes, 0)) + " in total" : "photos & videos";
   document.body.dataset.mode = mode;
@@ -225,7 +228,7 @@ function showDone(celebrateNow) {
   const count = cats.filter(c => c.landed.length).length + Number(stats.dupes > 0);
   $("bigF").textContent = count + (count === 1 ? " folder" : " folders");
   $("chipD").textContent = `🗂️ ${fmt(stats.dupes)} for review`;
-  $("chipS").textContent = size(stats.saved) + " in copies";
+  $("chipS").textContent = size(stats.saved) + (S.sort_mode === "move" ? " in review" : " in copies");
   const warnings = items.filter(it => it.error && !it.dupe).length;
   $("unreadable").textContent = warnings ? warnings + " missing previews. Check the fallback folders." : "";
   $("unreadable").hidden = !warnings;
@@ -356,7 +359,7 @@ function setupCard() {
   if (!pick.source) {
     box.append(el("div", { class: "q" }, el("span", { class: "n" }, "1"), el("div", {},
       el("h2", {}, "Choose your photos"),
-      el("p", {}, "Pick a camera roll, an export or any folder of photos and videos. The sorter only makes copies."))));
+      el("p", {}, "Pick a camera roll, an export or any folder of photos and videos. Choose Copy or Move mode before sorting."))));
     if (canPick && pick.typing !== "source") box.append(el("div", { class: "acts" },
       el("button", { class: "mx-btn solid big-btn", onclick: () => pickFolder("source") }, icon("folder"), "Choose folder"), typeLink("source")));
     else box.append(pathBox("source", "~/Pictures/Camera roll"));
@@ -380,7 +383,7 @@ function setupCard() {
   // 2. where to save
   if (!pick.dest) {
     box.append(el("div", { class: "q" }, el("span", { class: "n" }, "2"), el("div", {},
-      el("h2", {}, "Where should the sorted copies go?"),
+      el("h2", {}, "Where should the sorted files go?"),
       el("p", {}, "Choose an empty folder outside the originals. If it already contains files, we’ll use a numbered folder next to it."))));
     const sug = (pk && pk.suggested_dest) || pick.source + " (sorted)";
     if (canPick && pick.typing !== "dest") box.append(el("div", { class: "acts col" },
@@ -391,10 +394,14 @@ function setupCard() {
     return box;
   }
   box.append(el("div", { class: "q done" }, el("span", { class: "n" }, icon("check")), el("div", {},
-    el("h3", {}, "Sorted copies go to"), el("div", { class: "picked", title: pick.dest }, icon("folder"), el("span", {}, tilde(pick.dest)))),
+    el("h3", {}, "Sorted files go to"), el("div", { class: "picked", title: pick.dest }, icon("folder"), el("span", {}, tilde(pick.dest)))),
     el("button", { class: "linkish", onclick: () => { pick.dest = null; pick.typing = null; renderPanel(); } }, "Change")));
 
   // 3. start
+  box.append(el("div", { class: "adv" }, el("h4", {}, "Sorting settings"),
+    el("label", { class: "check-row" }, el("input", { type: "radio", name: "sortmode", checked: !pick.move, onchange: () => { pick.move = false; renderPanel(); } }), "Copy files (keep originals)"),
+    el("label", { class: "check-row" }, el("input", { type: "radio", name: "sortmode", checked: pick.move, onchange: () => { pick.move = true; pick.sample = false; renderPanel(); } }), "Move files (organize originals)"),
+    el("p", { class: "meta" }, "Move mode keeps files on the same filesystem, moves duplicates into review, enables system Trash and saves an undo journal.")));
   const files = pk ? Math.min(pick.sample ? SAMPLE : Infinity, pk.photos + pk.videos) : 0;
   box.append(el("div", { class: "start" },
     el("button", { class: "mx-btn solid big-btn wide", disabled: !pk, onclick: startSorting }, icon("play"), "Start sorting"),
@@ -434,7 +441,7 @@ function advancedBox() {
     el("h4", {}, "Photo folders"), el("div", { class: "fchips" }, chips("photo"), adder("photo")),
     el("h4", {}, "Video folders"), el("div", { class: "fchips" }, chips("video"), adder("video")),
     el("p", { class: "meta" }, "The last folder of each kind catches everything that fits nowhere else."),
-    el("label", { class: "check-row" }, el("input", { type: "checkbox", checked: pick.sample, onchange: e => { pick.sample = e.target.checked; renderPanel(); } }), "Try 20 random files first"));
+    el("label", { class: "check-row" }, el("input", { type: "checkbox", checked: pick.sample, disabled: pick.move, onchange: e => { pick.sample = e.target.checked; renderPanel(); } }), "Try 20 random files first"));
 }
 
 async function saveCats(next) {
@@ -488,13 +495,13 @@ function startSorting() {
   const start = el("button", { class: "mx-btn solid", onclick: async () => {
     start.disabled = true;
     try {
-      S = await api("/api/sort", { source: pick.source, dest: pick.dest, consent: true, limit: pick.sample ? SAMPLE : 0 });
+      S = await api("/api/sort", { source: pick.source, dest: pick.dest, consent: true, limit: pick.sample ? SAMPLE : 0, sort_mode: pick.move ? "move" : "copy", move_consent: pick.move });
       closeAll();
       runInfo = { files, bytes: pick.peek.bytes * files / Math.max(1, count) };
       beginRunning();
     } catch (err) { start.disabled = false; message.textContent = err.message; }
-  } }, "Sort with ChatGPT");
-  const message = el("p", { class: "pc-note", role: "status" }, "This uses your Codex allowance. Completed labels are reused when you retry.");
+  } }, pick.move ? "Confirm and move originals" : "Sort with ChatGPT");
+  const message = el("p", { class: "pc-note", role: "status" }, pick.move ? "Originals will leave the source folder. Do not edit files during sorting. A journal supports undo. This uses your Codex allowance." : "This uses your Codex allowance. Completed labels are reused when you retry.");
   overlay(el("div", { class: "fb-scrim", onclick: e => { if (e.target === e.currentTarget) closeAll(); } },
     el("div", { class: "fb-dialog pc", role: "dialog", "aria-label": "Confirm sorting" },
       el("div", { class: "fb-head" }, el("h2", {}, "Sort " + fmt(files) + (files === 1 ? " file?" : " files?"))),
@@ -554,7 +561,7 @@ async function updateRun() {
   renderPanel();
   if (!j.running) {
     clearInterval(monitor);
-    if (j.code !== 0) { setPill(null, "Stopped"); toast("Sorting stopped. See the details in the panel."); return; }
+    if (j.code !== 0) { setHeader(); setPill(null, "Stopped"); toast("Sorting stopped. See the details in the panel."); return; }
     // final labels (with any hand moves), then let the rest fly in
     const final = await getJSON("labels.json") || {};
     items.forEach(it => { if (final[it.id]) it.cat = final[it.id]; if (!flown.has(it.id) && !queue.includes(it)) queue.push(it); });
@@ -676,8 +683,12 @@ function lightbox(list, i) {
     el("div", { class: "bar" },
       el("b", {}, it.name), el("small", {}, `${size(it.bytes)}${it.taken ? " · " + new Date(it.taken * 1000).toLocaleDateString() : ""} · ${i + 1} of ${fmt(list.length)}`),
       el("span", { class: "spacer" }),
-      DEMO || it.dupe || mode !== "done" ? null : [el("small", {}, "Next export"), move],
-      DEMO ? null : el("button", { class: "mx-btn small", onclick: () => api("/api/open", { id: it.id }) }, icon("reveal"), "Show original")),
+      DEMO || it.dupe || mode !== "done" || S.sort_mode === "move" ? null : [el("small", {}, "Next export"), move],
+      !DEMO && S.sort_mode === "move" && mode === "done" ? el("button", { class: "mx-btn small", onclick: async () => {
+        if (!confirm("Move this file to system Trash? You can restore it there.")) return;
+        try { await api("/api/trash", { id: it.id, confirm: true }); location.reload(); } catch (e) {}
+      } }, icon("trash"), "Move to Trash") : null,
+      DEMO ? null : el("button", { class: "mx-btn small", onclick: () => api("/api/open", { id: it.id }) }, icon("reveal"), S.sort_mode === "move" ? "Show sorted file" : "Show original")),
     el("button", { class: "nav prev", "aria-label": "Previous", onclick: () => i > 0 && lightbox(list, i - 1) }, icon("left")),
     el("button", { class: "nav next", "aria-label": "Next", onclick: () => i < list.length - 1 && lightbox(list, i + 1) }, icon("right")),
     el("button", { class: "mx-icon close", "aria-label": "Close", onclick: () => { box.remove(); document.removeEventListener("keydown", lbKeys); } }, icon("x")));
@@ -701,7 +712,7 @@ function newSort() {
   setCats(S.categories);
   items = []; queue.length = 0;
   mode = "setup";
-  pick.source = pick.dest = pick.peek = null; pick.typing = null;
+  pick.source = pick.dest = pick.peek = null; pick.typing = null; pick.move = false;
   resetStageForSetup(); setHeader(); renderPanel();
   setPill(null, "Choose your photos");
 }
@@ -740,6 +751,21 @@ $("go").onclick = sortWithChatGPT;
 $("btnNew").onclick = newSort;
 $("btnFolders").onclick = openFolders;
 $("btnOpen").onclick = () => api("/api/open", {}).catch(() => {});
+$("btnConvert").onclick = async () => {
+  if (!confirm("Keep the verified sorted copies and remove their matching originals from the source? No AI rerun. Close other apps editing these files first. Undo is available.")) return;
+  $("btnConvert").disabled = true;
+  try { await api("/api/convert-export", { confirm: true }); location.reload(); }
+  catch (e) { alert(e.message + "\nReloading to check recovery options."); location.reload(); }
+};
+$("btnUndo").onclick = async () => {
+  if (!confirm("Restore moved files to their original paths? Existing files will never be overwritten. Restore trashed files first.")) return;
+  $("btnUndo").disabled = true;
+  try {
+    const r = await api("/api/undo-sort", { confirm: true });
+    alert(`Restored ${r.restored} files. ${r.conflicts.length} conflicts.\n${r.conflicts.slice(0, 8).join("\n")}`);
+    location.reload();
+  } catch (e) { $("btnUndo").disabled = false; }
+};
 addEventListener("keydown", e => {
   if (e.target.matches("input, textarea, select") || $("overlay").children.length) return;
   if (e.code === "Space" && mode === "done" && run !== "replay") { e.preventDefault(); replay(); }

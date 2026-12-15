@@ -4,7 +4,7 @@ Sort a folder of photos and videos into new folders on your computer. A local da
 
 ### Before you sort
 
-The demo runs offline after setup. A real sort sends small preview grids and your folder definitions to OpenAI. Previews can show faces, private messages and documents. Only select media you are comfortable sharing. The original files stay on disk.
+The demo runs offline after setup. A real sort sends small preview grids and your folder definitions to OpenAI. Previews can show faces, private messages and documents. Only select media you are comfortable sharing. Copy mode preserves originals; Move mode changes their locations only after confirmation.
 
 ## Try the demo on Ubuntu
 
@@ -36,7 +36,7 @@ Select **Sign in with ChatGPT** in the browser. Your account or workspace needs 
 From the project folder, run `./start.sh` whenever you want to sort. Leave the terminal open. Press Ctrl+C to stop the server after the sort finishes.
 
 1. Select **Check login**. Pick the source folder or enter its path. Use an exported folder for Apple Photos or Google Takeout. Hidden files, symlinks and Apple Photos library packages are skipped.
-2. Choose a separate destination outside both the source and the project. Allow enough disk space for a full copy. The default is a sibling folder ending in ` (sorted)`. If a destination is already populated, the sorter creates a numbered sibling.
+2. Choose a separate destination outside both the source and the project. Copy mode requires enough disk space for a full copy; Move mode requires the same filesystem. The default is a sibling folder ending in ` (sorted)`. If a destination is already populated, the sorter creates a numbered sibling.
 3. Open **Advanced** and select **Try 20 random files first**. Use **Edit folders** to change the rules. The last photo and video folders are fallbacks.
 4. Choose **Start sorting**. Read the preview-sharing notice and confirm with **Sort with ChatGPT**. Leave the source files unchanged until the sort finishes.
 5. Browse any folder and use the arrow keys to review items. **Next export** saves a correction for future exports of that file. Existing copies stay as they are. Choose **New sort** and clear the sample checkbox to process the full folder.
@@ -47,13 +47,13 @@ For a GoPro card, copy the DCIM folder to disk first. You can add a video folder
 
 | Location | Contents |
 | --- | --- |
-| Destination folders | Full-size copies retaining their filenames where possible |
-| `_Review/duplicates/` | Extra copies for you to inspect |
+| Destination folders | Full-size files (copies or moved originals) retaining filenames where possible |
+| `_Review/duplicates/` | Duplicate candidates for you to inspect |
 | `sorted.csv` and `duplicates.csv` | Copy paths, source paths and the member kept in each duplicate group |
 | `dashboard/data/` and `dashboard/peek/` | Local inventory, thumbnails, labels and temporary previews |
 | `work/` | Saved rules, manual corrections, a duplicate preview and reusable classification results |
 
-The app never moves or deletes your source media. Duplicate detection compares file hashes for photos and videos. It also looks for similar **photos** using perceptual hashes and an extra pixel check for PNGs. Review candidates before deleting anything yourself. The duplicate-size figure reports the size of the review copies. No space has been freed.
+Copy mode never moves or deletes source media. Move mode requires explicit confirmation and the same filesystem; it moves original files into the destination and keeps a journal. Review duplicates before using system Trash. Duplicate detection compares file hashes for photos and videos. It also looks for similar **photos** using perceptual hashes and an extra pixel check for PNGs. Review candidates before deleting anything yourself. The duplicate-size figure reports the size of the review files, not freed space. Trash can be emptied separately after review.
 
 The local server binds to loopback only. Keep it private and use it on a trusted machine. The generated folders listed above are excluded from Git. They can contain sensitive images and paths. After stopping the server, you can remove the generated `dashboard/data/`, `dashboard/peek/` and `work/` folders to clear that local history. This also clears custom rules, corrections and the label cache.
 
@@ -94,3 +94,9 @@ For the optional Chromium test, install Playwright and FFmpeg.
 ## Credits
 
 Adapted from [Prensu/claude-photo-sorter at 0d08676](https://github.com/Prensu/claude-photo-sorter/tree/0d08676b52eceeb06ed8a74c412b2e986a289f4c), originally by Divy Kairoth. See the [MIT license](LICENSE). This is an independent project.
+
+## Move mode and recovery (Ubuntu)
+
+Choose **Move files** for a full sort, or use **Convert to Move mode** on a completed copy export. Conversion verifies SHA-256 for every original and sorted copy before removing matching originals; it keeps the existing full-size sorted copies and does not call Codex. Do not edit files during a move. Sample sorts stay in Copy mode. Non-media sidecars are not moved.
+
+Open a sorted photo and choose **Move to Trash** to use GNOME/GIO system Trash. Restore trashed files through the system Trash before undoing. **Undo sort** restores files to their original paths without overwriting existing files; conflicts are reported. The destination's hidden `.sorter-moves.jsonl` is the recovery journal. Keep it. To undo an older or interrupted sort directly, stop the app and run `python3 scripts/move_files.py undo "/path/to/sorted-folder"`. If you manually rename, edit or delete files, undo may refuse to restore them. Keep a backup of important photos.
