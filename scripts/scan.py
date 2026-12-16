@@ -31,11 +31,12 @@ except ImportError:
     pass
 
 sys.path.insert(0, os.path.dirname(__file__))
-from common import DATA, LABELS, THUMBS, VID, media_files, save, source_path
+from common import DATA, LABELS, THUMBS, VID, media_files, save, source_path, in_place_destination
 
 ap = argparse.ArgumentParser()
 ap.add_argument("source")
 ap.add_argument("--limit", type=int, default=0, help="only scan a random sample of N files")
+ap.add_argument("--in-place", action="store_true", help="skip existing category and review folders")
 args = ap.parse_args()
 try:
     src = source_path(args.source)
@@ -43,7 +44,14 @@ except ValueError as e:
     sys.exit(str(e))
 if args.limit < 0:
     sys.exit("Sample size must be positive.")
-files = sorted(media_files(src))
+if args.in_place:
+    if args.limit:
+        sys.exit("In-place sorts cannot be samples.")
+    try:
+        in_place_destination(src)
+    except ValueError as e:
+        sys.exit(str(e))
+files = sorted(media_files(src, in_place=args.in_place))
 if not files:
     sys.exit("No photos or videos found in that folder.")
 for path in [LABELS] + [
@@ -205,7 +213,7 @@ with ThreadPoolExecutor(8) as ex:
             print(f"  {n}/{len(files)}", flush=True)
 
 save(os.path.join(DATA, "inventory.json"), recs)
-save(os.path.join(DATA, "source.json"), {"source": src, "limit": args.limit})
+save(os.path.join(DATA, "source.json"), {"source": src, "limit": args.limit, "in_place": args.in_place})
 bad = [r["name"] for r in recs if "error" in r]
 print(
     f"Done: {len(recs)} files ({sum(r['kind'] == 'video' for r in recs)} videos), "

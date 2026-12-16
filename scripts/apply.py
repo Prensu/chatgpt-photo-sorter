@@ -3,8 +3,9 @@ import csv
 import os
 import shutil
 import sys
+import tempfile
 from pathlib import Path
-from common import DATA, LABELS, categories, folder_name, load, output_path, save
+from common import DATA, LABELS, categories, folder_name, load, output_path, save, in_place_destination, organized_names
 from label_chatgpt import signature
 from move_files import create_journal, execute
 
@@ -15,7 +16,7 @@ def progress(n, total):
 
 
 def apply(dest='', mode='copy'):
-    if mode not in ('copy', 'move'):
+    if mode not in ('copy', 'move', 'inplace'):
         raise ValueError('Unknown sorting mode.')
     src_info = load(Path(DATA, 'source.json'), {})
     recs = load(Path(DATA, 'inventory.json'), [])
@@ -30,14 +31,27 @@ def apply(dest='', mode='copy'):
     dupes = load(Path(DATA, 'dupes.json'))
     if dupes is None:
         raise ValueError('Run duplicate detection before exporting.')
-    if mode == 'move' and src_info.get('limit'):
+    if mode != 'copy' and src_info.get('limit'):
         raise ValueError('Move mode is not available for sample sorts.')
     dupe_of = {d: g for g in dupes for d in g['dupes']}
     by_id = {r['id']: r for r in recs}
-    out = Path(output_path(src_info['source'], dest))
+    in_place = mode == 'inplace'
+    if bool(src_info.get('in_place')) != in_place:
+        raise ValueError('Scan with the selected sorting mode first.')
+    out = Path(in_place_destination(src_info['source'], dest) if in_place else output_path(src_info['source'], dest))
+    if mode == 'move':
+        in_place_destination(src_info['source'])
+    if in_place:
+        protected = organized_names()
+        for r in recs:
+            rel = Path(r['path']).relative_to(out)
+            if len(rel.parts) > 1 and rel.parts[0].casefold() in protected:
+                raise ValueError('An organized folder was included in the scan. Scan again.')
     out.mkdir(parents=True, exist_ok=True)
     entries, allocated = [], set()
-    with (out / 'sorted.csv').open('x', newline='', encoding='utf-8') as fc, (out / 'duplicates.csv').open('x', newline='', encoding='utf-8') as fd:
+    # Keep reports out of the user's visible folder and never overwrite existing reports.
+    reports = Path(tempfile.mkdtemp(prefix='.sorter-report-', dir=out)) if in_place else out
+    with (reports / 'sorted.csv').open('x', newline='', encoding='utf-8') as fc, (reports / 'duplicates.csv').open('x', newline='', encoding='utf-8') as fd:
         wc, wd = csv.writer(fc), csv.writer(fd)
         wc.writerow(['file', 'folder', 'original_path'])
         wd.writerow(['duplicate', 'kept_copy', 'type', 'duplicate_path', 'kept_path'])
@@ -48,9 +62,9 @@ def apply(dest='', mode='copy'):
                 wd.writerow([r['name'], keeper['name'], group['type'], r['path'], keeper['path']])
                 folder = os.path.join('_Review', 'duplicates')
             directory = out / folder
-            directory.mkdir(parents=True, exist_ok=True)
             if directory.resolve() != directory:
                 raise ValueError('Unexpected link in the export folder.')
+            directory.mkdir(parents=True, exist_ok=True)
             src = Path(r['path'])
             if src.is_symlink() or src.stat().st_size != r['bytes']:
                 raise ValueError('A source file changed during sorting. Scan again.')
@@ -67,13 +81,13 @@ def apply(dest='', mode='copy'):
             else:
                 entries.append({'id': r['id'], 'source': str(src), 'target': str(target), 'sha256': r['sha256']})
             wc.writerow([str(target.relative_to(out)), folder, str(src)])
-    if mode == 'move':
-        create_journal(src_info['source'], out, entries)
-        save(Path(DATA, 'source.json'), {**src_info, 'sorted': str(out), 'sort_mode': 'move', 'move_complete': False})
+    if mode != 'copy':
+        create_journal(src_info['source'], out, entries, in_place=in_place)
+        save(Path(DATA, 'source.json'), {**src_info, 'sorted': str(out), 'sort_mode': mode, 'move_complete': False})
         execute(out, progress)
     save(Path(DATA, 'categories.json'), cats)
     save(Path(DATA, 'labels.json'), labels)
-    save(Path(DATA, 'source.json'), {**src_info, 'sorted': str(out), 'sort_mode': mode, 'move_complete': mode == 'move'})
+    save(Path(DATA, 'source.json'), {**src_info, 'sorted': str(out), 'sort_mode': mode, 'move_complete': mode != 'copy'})
     print(f'Sorted {len(recs)} files into {out}. {len(dupe_of)} files to review.')
 
 

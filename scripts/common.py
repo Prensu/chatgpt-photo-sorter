@@ -105,9 +105,26 @@ def output_path(source, raw):
     return str(dest)
 
 
-def media_files(source):
+def in_place_destination(source, raw=''):
+    src = Path(source_path(source))
+    if raw and Path(raw).expanduser().resolve() != src:
+        raise ValueError("In-place sorting requires the selected source as destination.")
+    for name in (".sorter-moves.jsonl", ".sorter-moves.jsonl.pending"):
+        if os.path.lexists(src / name):
+            raise ValueError("This folder has a previous or interrupted sort. Undo it before sorting in place again.")
+    return str(src)
+
+
+def organized_names():
+    return {"_review", *(folder_name(c).casefold() for c in categories())}
+
+
+def media_files(source, in_place=False):
     """The picker count and the actual scan must cover exactly the same files."""
+    protected = organized_names() if in_place else set()
     for dp, dirs, files in os.walk(source):
+        if in_place and Path(dp) == Path(source):
+            dirs[:] = [d for d in dirs if d.casefold() not in protected]
         dirs[:] = [d for d in dirs if not d.startswith(".") and not d.lower().endswith(".photoslibrary")]
         for f in files:
             path = os.path.join(dp, f)

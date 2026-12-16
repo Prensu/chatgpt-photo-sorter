@@ -4,7 +4,7 @@ Sort a folder of photos and videos into new folders on your computer. A local da
 
 ### Before you sort
 
-The demo runs offline after setup. A real sort sends small preview grids and your folder definitions to OpenAI. Previews can show faces, private messages and documents. Only select media you are comfortable sharing. Copy mode preserves originals; Move mode changes their locations only after confirmation.
+The demo runs offline after setup. A real sort sends small preview grids and your folder definitions to OpenAI. Previews can show faces, private messages and documents. Only select media you are comfortable sharing. Copy mode preserves originals; Move and in-place modes change their locations only after confirmation.
 
 ## Try the demo on Ubuntu
 
@@ -36,8 +36,8 @@ Select **Sign in with ChatGPT** in the browser. Your account or workspace needs 
 From the project folder, run `./start.sh` whenever you want to sort. Leave the terminal open. Press Ctrl+C to stop the server after the sort finishes.
 
 1. Select **Check login**. Pick the source folder or enter its path. Use an exported folder for Apple Photos or Google Takeout. Hidden files, symlinks and Apple Photos library packages are skipped.
-2. Choose a separate destination outside both the source and the project. Copy mode requires enough disk space for a full copy; Move mode requires the same filesystem. The default is a sibling folder ending in ` (sorted)`. If a destination is already populated, the sorter creates a numbered sibling.
-3. Open **Advanced** and select **Try 20 random files first**. Use **Edit folders** to change the rules. The last photo and video folders are fallbacks.
+2. Choose **Sort in current folder** to move originals into category folders inside your selected folder, or choose a separate destination outside both the source and the project. Copy mode requires enough disk space for a full copy; Move mode requires the same filesystem. The default is a sibling folder ending in ` (sorted)`. If a destination is already populated, the sorter creates a numbered sibling.
+3. In Copy mode, open **Advanced** and select **Try 20 random files first**. Use **Edit folders** to change the rules. The last photo and video folders are fallbacks.
 4. Choose **Start sorting**. Read the preview-sharing notice and confirm with **Sort with ChatGPT**. Leave the source files unchanged until the sort finishes.
 5. Browse any folder and use the arrow keys to review items. **Next export** saves a correction for future exports of that file. Existing copies stay as they are. Choose **New sort** and clear the sample checkbox to process the full folder.
 
@@ -94,6 +94,12 @@ For the optional Chromium test, install Playwright and FFmpeg.
 ## Credits
 
 Adapted from [Prensu/claude-photo-sorter at 0d08676](https://github.com/Prensu/claude-photo-sorter/tree/0d08676b52eceeb06ed8a74c412b2e986a289f4c), originally by Divy Kairoth. See the [MIT license](LICENSE). This is an independent project.
+
+## Sort in current folder (in-place)
+
+Choose **Sort in current folder** at the destination step or in Sorting settings. It moves full-size originals into category folders under the selected folder, with duplicate candidates in `_Review/duplicates/`. No new sibling folder or extra full-size copies are made. Existing top-level category folders (using current folder rules) and `_Review` are excluded from the scan; collisions receive a numbered suffix such as `photo__2.jpg`. Other subfolders are scanned recursively, and empty source folders and non-media files are retained.
+
+In-place sorts require a full scan, explicit confirmation and a single filesystem that supports hard links. The hidden `.sorter-moves.jsonl` journal is stored in the selected folder; reports are stored in a new hidden `.sorter-report-*` folder. An active journal blocks another in-place sort or a separate Move sort from that source, so already-sorted files cannot accidentally be moved again. To repeat an in-place sort, first undo the previous one. A successful undo archives the journal and leaves category folders in place. Restore any trashed media to its sorted path before undoing. Do not remove the journal to bypass this protection.
 
 ## Move mode and recovery (Ubuntu)
 

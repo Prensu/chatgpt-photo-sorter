@@ -28,6 +28,7 @@ from common import (
     load,
     media_files,
     output_path,
+    in_place_destination,
     save,
     source_path,
     validate_categories,
@@ -58,7 +59,7 @@ job = {
 def move_info():
     src = load(Path(DATA, 'source.json'), {})
     dest = src.get('sorted')
-    moved = src.get('sort_mode') == 'move'
+    moved = src.get('sort_mode') in ('move', 'inplace')
     return src, dest, moved
 
 
@@ -115,7 +116,7 @@ def state():
         except (OSError, ValueError):
             pass
     return {
-        'sort_mode': 'move' if moved else 'copy',
+        'sort_mode': src.get('sort_mode') if moved else 'copy',
         'undo_available': journal,
         'can_convert': bool(dest and not moved and not src.get('limit') and Path(DATA, 'labels.json').exists()),
         'available_ids': available,
@@ -126,7 +127,7 @@ def state():
         "sorted": src.get("sorted"),
         "files": len(inv),
         "bytes": sum(r["bytes"] for r in inv),
-        "steps": {"apply": bool(src.get("sorted")) and Path(DATA, "labels.json").exists() and (not moved or src.get("move_complete"))},
+        "steps": {"apply": bool(src.get("sorted")) and Path(DATA, "labels.json").exists() and (not moved or (journal and src.get("move_complete")))},
         "codex_cli": bool(shutil.which("codex")),
         "video_ready": bool(shutil.which("ffmpeg") and shutil.which("ffprobe")),
         "picker": sys.platform == "darwin"
@@ -140,21 +141,27 @@ def sort_all(args):
     if args.get("consent") is not True:
         raise ValueError("Confirm sending small previews to OpenAI before sorting.")
     source = source_path(args.get("source", ""))
-    dest = output_path(source, args.get("dest", "").strip())
     limit = int(args.get("limit") or 0)
     if limit < 0:
         raise ValueError("Invalid sample size.")
     sort_mode = args.get('sort_mode', 'copy')
-    if sort_mode not in ('copy', 'move'):
+    if sort_mode not in ('copy', 'move', 'inplace'):
         raise ValueError('Unknown sorting mode.')
+    dest = (in_place_destination(source, args.get("dest", "").strip()) if sort_mode == 'inplace'
+            else output_path(source, args.get("dest", "").strip()))
     prior, prior_dest, moved = move_info()
     if moved and not prior.get('move_complete'):
         raise ValueError('Undo the interrupted move before starting another sort.')
-    if sort_mode == 'move' and (limit or args.get('move_consent') is not True):
+    if sort_mode == 'move':
+        # Moving a previously organized in-place library would invalidate its undo paths.
+        in_place_destination(source)
+    if sort_mode != 'copy' and (limit or args.get('move_consent') is not True):
         raise ValueError('Move mode requires a full sort and explicit confirmation.')
+    if sort_mode == 'inplace' and not any(media_files(source, in_place=True)):
+        raise ValueError('No unsorted photos or videos found outside the existing category folders.')
     check_login()
     phases = {
-        "scan": ["scan.py", source, "--limit", str(limit)],
+        "scan": ["scan.py", source, "--limit", str(limit), *(["--in-place"] if sort_mode == "inplace" else [])],
         "dupes": ["dupes.py"],
         "label": ["label_chatgpt.py"],
         "apply": ["apply.py", dest, sort_mode],
@@ -175,6 +182,7 @@ def sort_all(args):
         source=source,
         dest=dest,
         limit=limit,
+        sort_mode=sort_mode,
     )
 
     def body():
@@ -244,7 +252,12 @@ def peek(source):
                 out.append(f"peek/{i}.jpg?{stamp}")
         except (OSError, ValueError, Image.DecompressionBombError):
             continue
+    in_place = {"photos": 0, "videos": 0, "bytes": 0}
+    for path in media_files(source, in_place=True):
+        in_place["photos" if os.path.splitext(path)[1].lower() in IMG else "videos"] += 1
+        in_place["bytes"] += os.path.getsize(path)
     return {
+        "in_place": in_place,
         "source": source,
         "photos": photos,
         "videos": videos,

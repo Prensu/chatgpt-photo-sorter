@@ -62,7 +62,7 @@ $("theme").onclick = () => setTheme(document.documentElement.dataset.theme === "
 let S = {};                                 // server state
 let mode = "loading";                       // setup | running | done
 let cats = [], catBy = {}, items = [], byId = {}, dupeIds = new Set(), labels = {};
-const pick = { source: null, dest: null, peek: null, advanced: false, sample: false, typing: null, move: false };
+const pick = { source: null, dest: null, peek: null, advanced: false, sample: false, typing: null, move: false, inplace: false };
 let tiles = [], run = "idle", order = [], released = 0, landed = 0, t0 = 0;
 const queue = [], flown = new Set();
 const stats = { photos: 0, videos: 0, dupes: 0, saved: 0 };
@@ -115,7 +115,7 @@ function setHeader() {
   $("btnNew").hidden = mode !== "done";
   $("btnConvert").hidden = DEMO || mode !== "done" || !S.can_convert;
   $("btnUndo").hidden = DEMO || !S.undo_available || Boolean(S.job?.running);
-  $("dupeNote").textContent = S.sort_mode === "move" ? "moved for review" : "copied for review";
+  $("dupeNote").textContent = ["move", "inplace"].includes(S.sort_mode) ? "moved for review" : "copied for review";
   if (DEMO) $("btnNew").lastChild.textContent = "Exit demo";
   $("k-checked-s").textContent = items.length && mode !== "setup" ? size(items.reduce((s, r) => s + r.bytes, 0)) + " in total" : "photos & videos";
   document.body.dataset.mode = mode;
@@ -228,7 +228,7 @@ function showDone(celebrateNow) {
   const count = cats.filter(c => c.landed.length).length + Number(stats.dupes > 0);
   $("bigF").textContent = count + (count === 1 ? " folder" : " folders");
   $("chipD").textContent = `🗂️ ${fmt(stats.dupes)} for review`;
-  $("chipS").textContent = size(stats.saved) + (S.sort_mode === "move" ? " in review" : " in copies");
+  $("chipS").textContent = size(stats.saved) + (["move", "inplace"].includes(S.sort_mode) ? " in review" : " in copies");
   const warnings = items.filter(it => it.error && !it.dupe).length;
   $("unreadable").textContent = warnings ? warnings + " missing previews. Check the fallback folders." : "";
   $("unreadable").hidden = !warnings;
@@ -359,7 +359,7 @@ function setupCard() {
   if (!pick.source) {
     box.append(el("div", { class: "q" }, el("span", { class: "n" }, "1"), el("div", {},
       el("h2", {}, "Choose your photos"),
-      el("p", {}, "Pick a camera roll, an export or any folder of photos and videos. Choose Copy or Move mode before sorting."))));
+      el("p", {}, "Pick a camera roll, an export or any folder of photos and videos. Choose Copy, Move or Sort in current folder before sorting."))));
     if (canPick && pick.typing !== "source") box.append(el("div", { class: "acts" },
       el("button", { class: "mx-btn solid big-btn", onclick: () => pickFolder("source") }, icon("folder"), "Choose folder"), typeLink("source")));
     else box.append(pathBox("source", "~/Pictures/Camera roll"));
@@ -374,37 +374,39 @@ function setupCard() {
     if (S.source && S.source !== pick.source) box.append(el("button", { class: "linkish recent", onclick: () => choose("source", S.source) }, `Last time: ${tilde(S.source)}`));
     return box;
   }
-  const pk = pick.peek;
+  const pk = pick.inplace && pick.peek ? pick.peek.in_place : pick.peek;
   box.append(el("div", { class: "q done" }, el("span", { class: "n" }, icon("check")), el("div", {},
     el("h3", {}, "Photos"), el("div", { class: "picked", title: pick.source }, icon("folder"), el("span", {}, tilde(pick.source))),
     pk ? el("p", { class: "meta" }, `${fmt(pk.photos)} photo${pk.photos === 1 ? "" : "s"} · ${fmt(pk.videos)} video${pk.videos === 1 ? "" : "s"} · ${size(pk.bytes)}`) : el("p", { class: "meta" }, "Counting…")),
-    el("button", { class: "linkish", onclick: () => { pick.source = pick.peek = pick.dest = null; pick.typing = null; resetStageForSetup(); renderPanel(); } }, "Change")));
+    el("button", { class: "linkish", onclick: () => { pick.source = pick.peek = pick.dest = null; pick.typing = null; pick.inplace = pick.move = false; resetStageForSetup(); renderPanel(); } }, "Change")));
 
   // 2. where to save
   if (!pick.dest) {
     box.append(el("div", { class: "q" }, el("span", { class: "n" }, "2"), el("div", {},
       el("h2", {}, "Where should the sorted files go?"),
-      el("p", {}, "Choose an empty folder outside the originals. If it already contains files, we’ll use a numbered folder next to it."))));
+      el("p", {}, "Sort inside the selected folder, or choose a separate destination. Populated separate destinations get a numbered sibling."))));
     const sug = (pk && pk.suggested_dest) || pick.source + " (sorted)";
     if (canPick && pick.typing !== "dest") box.append(el("div", { class: "acts col" },
       el("button", { class: "mx-btn solid big-btn", onclick: () => choose("dest", sug) }, icon("check"), "Next to my photos"),
       el("p", { class: "meta mono", title: sug }, tilde(sug)),
       el("div", { class: "row" }, el("button", { class: "mx-btn small", onclick: () => pickFolder("dest") }, icon("folder"), "Choose another folder"), typeLink("dest"))));
     else box.append(pathBox("dest", sug), el("button", { class: "linkish", onclick: () => choose("dest", sug) }, `Use ${tilde(sug)}`));
+    box.append(el("button", { class: "mx-btn big-btn wide", onclick: () => setSortMode("inplace") }, icon("folder"), "Sort in current folder"));
     return box;
   }
   box.append(el("div", { class: "q done" }, el("span", { class: "n" }, icon("check")), el("div", {},
     el("h3", {}, "Sorted files go to"), el("div", { class: "picked", title: pick.dest }, icon("folder"), el("span", {}, tilde(pick.dest)))),
-    el("button", { class: "linkish", onclick: () => { pick.dest = null; pick.typing = null; renderPanel(); } }, "Change")));
+    el("button", { class: "linkish", onclick: () => { pick.dest = null; pick.typing = null; pick.inplace = false; renderPanel(); } }, "Change")));
 
   // 3. start
   box.append(el("div", { class: "adv" }, el("h4", {}, "Sorting settings"),
-    el("label", { class: "check-row" }, el("input", { type: "radio", name: "sortmode", checked: !pick.move, onchange: () => { pick.move = false; renderPanel(); } }), "Copy files (keep originals)"),
-    el("label", { class: "check-row" }, el("input", { type: "radio", name: "sortmode", checked: pick.move, onchange: () => { pick.move = true; pick.sample = false; renderPanel(); } }), "Move files (organize originals)"),
-    el("p", { class: "meta" }, "Move mode keeps files on the same filesystem, moves duplicates into review, enables system Trash and saves an undo journal.")));
+    el("label", { class: "check-row" }, el("input", { type: "radio", name: "sortmode", checked: !pick.move, onchange: () => setSortMode("copy") }), "Copy files (keep originals)"),
+    el("label", { class: "check-row" }, el("input", { type: "radio", name: "sortmode", checked: pick.move && !pick.inplace, onchange: () => setSortMode("move") }), "Move files (organize originals)"),
+    el("label", { class: "check-row" }, el("input", { type: "radio", name: "sortmode", checked: pick.inplace, onchange: () => setSortMode("inplace") }), "Sort in current folder"),
+    el("p", { class: "meta" }, pick.inplace ? "Move originals into category folders here. Existing category and review folders are skipped. Undo a previous in-place sort before repeating." : "Move mode keeps files on the same filesystem, moves duplicates into review, enables system Trash and saves an undo journal.")));
   const files = pk ? Math.min(pick.sample ? SAMPLE : Infinity, pk.photos + pk.videos) : 0;
   box.append(el("div", { class: "start" },
-    el("button", { class: "mx-btn solid big-btn wide", disabled: !pk, onclick: startSorting }, icon("play"), "Start sorting"),
+    el("button", { class: "mx-btn solid big-btn wide", disabled: !pk || !files, onclick: startSorting }, icon("play"), "Start sorting"),
     el("p", { class: "meta" }, pk ? fmt(files) + " files · ChatGPT via Codex" : "Counting files…"),
     pk && pk.videos && !S.video_ready ? el("p", { class: "meta" }, "Install FFmpeg for video previews. Otherwise videos use the fallback folder.") : null));
 
@@ -447,7 +449,15 @@ function advancedBox() {
 async function saveCats(next) {
   try { S = await api("/api/categories", { categories: next.map(({ key, kind, label, emoji, rule }) => ({ key, kind, label, emoji, rule })) }); }
   catch (e) { return false; }
-  if (mode === "setup") { setCats(S.categories); buildCards(); renderPanel(); }
+  if (mode === "setup") {
+    setCats(S.categories); buildCards();
+    if (pick.source) {
+      const source = pick.source;
+      pick.peek = null; renderPanel();
+      try { const peek = await api("/api/peek", { source }); if (pick.source === source) pick.peek = peek; } catch (e) {}
+    }
+    renderPanel();
+  }
   return true;
 }
 
@@ -457,9 +467,17 @@ async function pickFolder(key) {
     if (r.path) await choose(key, r.path);
   } catch (e) {}
 }
+function setSortMode(value) {
+  if (value === "inplace") pick.dest = pick.source;
+  else if (pick.inplace) pick.dest = pick.peek?.suggested_dest || pick.source + " (sorted)";
+  pick.inplace = value === "inplace";
+  pick.move = value !== "copy";
+  if (pick.move) pick.sample = false;
+  renderPanel(); setHeader();
+}
 async function choose(key, path) {
   if (!path) return toast("Pick a folder first.");
-  pick[key] = path; pick.typing = null;
+  pick[key] = path; pick.typing = null; pick.inplace = false;
   if (key === "source") {
     pick.peek = null; pick.dest = null; renderPanel(); setHeader();
     try { pick.peek = await api("/api/peek", { source: path }); pick.source = pick.peek.source; }
@@ -490,18 +508,20 @@ function sortWithChatGPT() {
 function startSorting() {
   if (!pick.source || !pick.dest) return sortWithChatGPT();
   if (!pick.peek) return toast("Wait for the file count.");
-  const count = pick.peek.photos + pick.peek.videos;
+  const pk = pick.inplace ? pick.peek.in_place : pick.peek;
+  const count = pk.photos + pk.videos;
+  if (!count) return toast("No unsorted files found.");
   const files = pick.sample ? Math.min(SAMPLE, count) : count;
   const start = el("button", { class: "mx-btn solid", onclick: async () => {
     start.disabled = true;
     try {
-      S = await api("/api/sort", { source: pick.source, dest: pick.dest, consent: true, limit: pick.sample ? SAMPLE : 0, sort_mode: pick.move ? "move" : "copy", move_consent: pick.move });
+      S = await api("/api/sort", { source: pick.source, dest: pick.dest, consent: true, limit: pick.sample ? SAMPLE : 0, sort_mode: pick.inplace ? "inplace" : pick.move ? "move" : "copy", move_consent: pick.move });
       closeAll();
-      runInfo = { files, bytes: pick.peek.bytes * files / Math.max(1, count) };
+      runInfo = { files, bytes: pk.bytes * files / Math.max(1, count) };
       beginRunning();
     } catch (err) { start.disabled = false; message.textContent = err.message; }
   } }, pick.move ? "Confirm and move originals" : "Sort with ChatGPT");
-  const message = el("p", { class: "pc-note", role: "status" }, pick.move ? "Originals will leave the source folder. Do not edit files during sorting. A journal supports undo. This uses your Codex allowance." : "This uses your Codex allowance. Completed labels are reused when you retry.");
+  const message = el("p", { class: "pc-note", role: "status" }, pick.inplace ? "Originals will move into category and duplicate review folders inside your selected folder. No extra copies. Do not edit files during sorting. A journal supports undo. This uses your Codex allowance." : pick.move ? "Originals will leave the source folder. Do not edit files during sorting. A journal supports undo. This uses your Codex allowance." : "This uses your Codex allowance. Completed labels are reused when you retry.");
   overlay(el("div", { class: "fb-scrim", onclick: e => { if (e.target === e.currentTarget) closeAll(); } },
     el("div", { class: "fb-dialog pc", role: "dialog", "aria-label": "Confirm sorting" },
       el("div", { class: "fb-head" }, el("h2", {}, "Sort " + fmt(files) + (files === 1 ? " file?" : " files?"))),
@@ -683,12 +703,12 @@ function lightbox(list, i) {
     el("div", { class: "bar" },
       el("b", {}, it.name), el("small", {}, `${size(it.bytes)}${it.taken ? " · " + new Date(it.taken * 1000).toLocaleDateString() : ""} · ${i + 1} of ${fmt(list.length)}`),
       el("span", { class: "spacer" }),
-      DEMO || it.dupe || mode !== "done" || S.sort_mode === "move" ? null : [el("small", {}, "Next export"), move],
-      !DEMO && S.sort_mode === "move" && mode === "done" ? el("button", { class: "mx-btn small", onclick: async () => {
+      DEMO || it.dupe || mode !== "done" || ["move", "inplace"].includes(S.sort_mode) ? null : [el("small", {}, "Next export"), move],
+      !DEMO && ["move", "inplace"].includes(S.sort_mode) && mode === "done" ? el("button", { class: "mx-btn small", onclick: async () => {
         if (!confirm("Move this file to system Trash? You can restore it there.")) return;
         try { await api("/api/trash", { id: it.id, confirm: true }); location.reload(); } catch (e) {}
       } }, icon("trash"), "Move to Trash") : null,
-      DEMO ? null : el("button", { class: "mx-btn small", onclick: () => api("/api/open", { id: it.id }) }, icon("reveal"), S.sort_mode === "move" ? "Show sorted file" : "Show original")),
+      DEMO ? null : el("button", { class: "mx-btn small", onclick: () => api("/api/open", { id: it.id }) }, icon("reveal"), ["move", "inplace"].includes(S.sort_mode) ? "Show sorted file" : "Show original")),
     el("button", { class: "nav prev", "aria-label": "Previous", onclick: () => i > 0 && lightbox(list, i - 1) }, icon("left")),
     el("button", { class: "nav next", "aria-label": "Next", onclick: () => i < list.length - 1 && lightbox(list, i + 1) }, icon("right")),
     el("button", { class: "mx-icon close", "aria-label": "Close", onclick: () => { box.remove(); document.removeEventListener("keydown", lbKeys); } }, icon("x")));
@@ -712,7 +732,7 @@ function newSort() {
   setCats(S.categories);
   items = []; queue.length = 0;
   mode = "setup";
-  pick.source = pick.dest = pick.peek = null; pick.typing = null; pick.move = false;
+  pick.source = pick.dest = pick.peek = null; pick.typing = null; pick.move = pick.inplace = false;
   resetStageForSetup(); setHeader(); renderPanel();
   setPill(null, "Choose your photos");
 }
@@ -728,7 +748,7 @@ async function init() {
   }
   buildCards();
   if (!DEMO && S.job && S.job.running && S.job.step === "sort") {
-    pick.source = S.job.source; pick.dest = S.job.dest; pick.sample = Boolean(S.job.limit);
+    pick.source = S.job.source; pick.dest = S.job.dest; pick.sample = Boolean(S.job.limit); pick.inplace = S.job.sort_mode === "inplace"; pick.move = pick.inplace || S.job.sort_mode === "move";
     runInfo = { files: S.files, bytes: S.bytes };
     beginRunning();
   } else if (DEMO || (S.steps && S.steps.apply)) {

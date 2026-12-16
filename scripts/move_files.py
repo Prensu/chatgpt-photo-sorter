@@ -6,6 +6,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import uuid
 from pathlib import Path
 
 JOURNAL = '.sorter-moves.jsonl'
@@ -33,7 +34,7 @@ def checked(path, sha):
 
 def validate_entry(e, source, destination):
     a, b = Path(e['source']), Path(e['target'])
-    if not a.is_absolute() or not b.is_absolute() or source not in a.parents or destination not in b.parents:
+    if not a.is_absolute() or not b.is_absolute() or a == b or source not in a.parents or destination not in b.parents:
         raise ValueError('Invalid move journal path.')
     if a.resolve() != a or b.resolve() != b:
         raise ValueError('Symlink in move path.')
@@ -51,10 +52,12 @@ def read_journal(destination):
     if header.get('version') != 1 or header.get('destination') != str(d) or header.get('count') != len(entries):
         raise ValueError('Invalid or incomplete move journal.')
     source = Path(header['source'])
-    if not source.is_absolute() or source.resolve() != source or source == d or source in d.parents or d in source.parents:
+    in_place = header.get('in_place', False)
+    if not source.is_absolute() or source.resolve() != source or (source == d) != in_place or source in d.parents or d in source.parents or (in_place and header.get('convert')):
         raise ValueError('Invalid journal roots.')
-    for e in entries:
-        validate_entry(e, source, d)
+    paths = [validate_entry(e, source, d) for e in entries]
+    if len({a for a, b in paths}) != len(paths) or len({b for a, b in paths}) != len(paths) or {a for a, b in paths} & {b for a, b in paths}:
+        raise ValueError('Overlapping move journal paths.')
     return header, entries
 
 
@@ -66,9 +69,9 @@ def fsync_dir(p):
         os.close(fd)
 
 
-def create_journal(source, destination, entries, convert=False):
+def create_journal(source, destination, entries, convert=False, in_place=False):
     s, d = Path(source).resolve(), Path(destination).resolve()
-    if s == d or s in d.parents or d in s.parents:
+    if (s == d) != in_place or s in d.parents or d in s.parents or (in_place and convert):
         raise ValueError('Source and destination must be separate.')
     if not entries:
         raise ValueError('No files to move.')
@@ -87,11 +90,13 @@ def create_journal(source, destination, entries, convert=False):
             checked(b, e['sha256'])
         elif exists(b):
             raise ValueError(f'Destination already exists: {b}')
+    if seen_a & seen_b:
+        raise ValueError('Source and target paths must not overlap.')
     # Publish an entire durable plan before modifying any originals.
     tmp = d / (JOURNAL + '.pending')
     try:
         with tmp.open('x', encoding='utf-8') as f:
-            f.write(json.dumps({'version': 1, 'source': str(s), 'destination': str(d), 'convert': convert, 'count': len(entries)}) + '\n')
+            f.write(json.dumps({'version': 1, 'source': str(s), 'destination': str(d), 'convert': convert, 'in_place': in_place, 'count': len(entries)}) + '\n')
             for e in entries:
                 f.write(json.dumps(e, ensure_ascii=False) + '\n')
             f.flush(); os.fsync(f.fileno())
@@ -141,6 +146,7 @@ def undo(destination):
         a, b = Path(e['source']), Path(e['target'])
         try:
             if exists(a):
+                checked(a, e['sha256'])
                 if exists(b):
                     if os.path.samefile(a, b):
                         checked(a, e['sha256']); b.unlink(); fsync_dir(b.parent)
@@ -154,6 +160,11 @@ def undo(destination):
             move_one(b, a, e['sha256']); restored += 1
         except (OSError, ValueError) as err:
             conflicts.append(f'{a}: {err}')
+    if header.get('in_place') and not conflicts:
+        # Retain the journal for audit, but release the folder for a fresh sort.
+        d = Path(destination).resolve()
+        (d / JOURNAL).rename(d / (JOURNAL + '.undone-' + uuid.uuid4().hex))
+        fsync_dir(d)
     return {'restored': restored, 'conflicts': conflicts}
 
 
